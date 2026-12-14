@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "Patches.h"
 #include "exi.h"
 #include "Config.h"
+#include "../../common/include/IOSBase.h"
 #include "ELF.h"
 
 // for printing Load_Kernel() errors.
@@ -201,6 +202,8 @@ void PatchKernel()
 
 // Title ID for IOS58.
 static const u64 TitleID_IOS58 = 0x000000010000003AULL;
+// A stock IOS58 copy, used when there is one (IOSBase.h)
+static const u64 TitleID_IOS58_copy = 0x0000000100000000ULL | IOS_BASE_COPY_SLOT;
 
 // Version number of the IOS we're using.
 // (Major/minor, not IOS slot.)
@@ -214,12 +217,19 @@ int LoadKernel(void)
 {
 	unsigned int TMDSize;
 	unsigned int i,u;
+	u64 TitleID = TitleID_IOS58_copy;
 
-	int r = ES_GetStoredTMDSize(TitleID_IOS58, (u32*)&TMDSize);
+	// The stock IOS58 copy if it's there (slot 58 may hold a cIOS), else IOS58
+	int r = ES_GetStoredTMDSize(TitleID, (u32*)&TMDSize);
+	if (r < 0)
+	{
+		TitleID = TitleID_IOS58;
+		r = ES_GetStoredTMDSize(TitleID, (u32*)&TMDSize);
+	}
 	if (r < 0)
 	{
 		// IOS58 not found.
-		gprintf("ES_GetStoredTMDSize(0x%llX) failed: %d\r\n", TitleID_IOS58, r);
+		gprintf("ES_GetStoredTMDSize(0x%llX) failed: %d\r\n", TitleID, r);
 		PrintLoadKernelError(LKERR_ES_GetStoredTMDSize, r);
 		return r;
 	}
@@ -237,11 +247,11 @@ int LoadKernel(void)
 		return -1;
 	}
 
-	r = ES_GetStoredTMD(TitleID_IOS58, (signed_blob*)TMD, TMDSize);
+	r = ES_GetStoredTMD(TitleID, (signed_blob*)TMD, TMDSize);
 	if (r < 0)
 	{
 		// Unable to load IOS58.
-		gprintf("ES_GetStoredTMD(0x%llX) failed: %d\r\n", TitleID_IOS58, r);
+		gprintf("ES_GetStoredTMD(0x%llX) failed: %d\r\n", TitleID, r);
 		PrintLoadKernelError(LKERR_ES_GetStoredTMD, r);
 		free(TMD);
 		return r;
@@ -278,7 +288,8 @@ int LoadKernel(void)
 		if (memcmp((char*)(Entry+8), TMD->Contents[i].SHA1, 0x14) == 0)
 			break;
 	}
-	FoundVersion = ((TMD->TitleID & 0xFFFF) << 16) | (TMD->TitleVersion);
+	// (IOS58 to everything, whichever slot it came from)
+	FoundVersion = (58 << 16) | (TMD->TitleVersion);
 	free(TMD);
 
 	IOS_Close( cfd );
