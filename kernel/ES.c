@@ -19,7 +19,6 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 */
 #include "ES.h"
-#include "../common/include/IOSBase.h"
 #include "string.h"
 
 #ifndef DEBUG_ES
@@ -83,9 +82,7 @@ s32 ES_BootSystem( void )
 	char *path	= (char*)malloca( 0x40, 32 );
 	u32 *size	= (u32*)malloca( sizeof(u32), 32 );
 
-	// The stock IOS58 copy if it's there (slot 58 may hold a cIOS), else IOS58:
-	// the loader patched that one's kernel (IOSBase.h)
-	u32 IOSVersion = IOS_BASE_COPY_SLOT;
+	u32 IOSVersion = 58;
 
 	dbgprintf("ES:Loading IOS%d ...\r\n", IOSVersion );
 
@@ -95,12 +92,6 @@ s32 ES_BootSystem( void )
 	TitleMetaData *TMD = (TitleMetaData *)NANDLoadFile( path, size );
 	if( TMD == NULL )
 	{
-		IOSVersion = 58;
-		_sprintf( path, "/title/00000001/%08x/content/title.tmd", IOSVersion );
-		TMD = (TitleMetaData *)NANDLoadFile( path, size );
-	}
-	if( TMD == NULL )
-	{
 		dbgprintf("ES:Failed to open:\"%s\":%d\r\n", path, *size );
 		free( path );
 		free( size );
@@ -108,7 +99,7 @@ s32 ES_BootSystem( void )
 	}
 
 	KernelVersion = TMD->TitleVersion;
-	KernelVersion|= 58<<16;	// (IOS58 to everything, whichever slot it came from)
+	KernelVersion|= IOSVersion<<16;
 	KernelSetVersion( KernelVersion );
 #ifdef DEBUG_ES
 	u32 version = KernelGetVersion();

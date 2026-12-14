@@ -2104,6 +2104,9 @@ void PrintLoadKernelError(LoadKernelError_t iosErr, int err)
 	ClearScreen();
 	PrintInfo();
 	PrintFormat(DEFAULT_SIZE, MAROON, MENU_POS_X, MENU_POS_Y + 20*4, "Failed to load IOS58 from NAND:");
+	// Which IOS the loader runs on, and whether it kept AHB access (IOSBase.h)
+	PrintFormat(DEFAULT_SIZE, MAROON, MENU_POS_X, MENU_POS_Y + 20*14, "Running IOS%d v%d, AHB access %s.",
+		IOS_GetVersion(), IOS_GetRevision(), *(vu32*)0xCD800064 == 0xFFFFFFFF ? "on" : "off");
 
 	switch (iosErr)
 	{

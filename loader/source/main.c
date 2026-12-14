@@ -48,6 +48,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "TRI.h"
 #include "Config.h"
 #include "wdvd.h"
+#include "../../common/include/IOSBase.h"
 
 #include "ff_utf8.h"
 #include "diskio.h"
@@ -552,6 +553,56 @@ static u32 CheckForMultiGameAndRegion(unsigned int CurDICMD, u32 *ISOShift, u32 
 
 static char dev_es[] ATTRIBUTE_ALIGN(32) = "/dev/es";
 
+/* ES's AHBPROT check: "ldr r3,[r3]" (the TMD's access rights) becomes
+ * "movs r3,#0xFF", so the next IOS keeps AHB access off (as WiiFlow and
+ * postloader do) */
+static const u16 ES_AHBCheck[] =
+{
+	0x685B, 0x22EC, 0x0052, 0x189B, 0x681B, 0x4698, 0x07DB,
+};
+
+/* Moves to slot 200's IOS (IOS58 + fakemote, IOSBase.h) when it's installed
+ * and the loader runs on another IOS, keeping AHB access: LoadKernel and the
+ * kernel patches then find a stock IOS58, not slot 58's d2x cIOS. */
+static void SwitchToBaseIOS(void)
+{
+	u32 tmd_size;
+	if (IOS_GetVersion() == IOS_BASE_COPY_SLOT)
+		return;
+	if (ES_GetStoredTMDSize(0x0000000100000000ULL | IOS_BASE_COPY_SLOT, &tmd_size) < 0)
+		return;
+	if (*(vu32*)0xCD800064 != 0xFFFFFFFF)
+	{
+		gprintf("No AHB access: staying on IOS%d\r\n", IOS_GetVersion());
+		return;
+	}
+
+	write16(MEM_PROT, 0);
+	u16 *es = (u16*)0x939F0000;
+	bool patched = false;
+	u32 i;
+	for (i = 0; i < 0x4000; i++)
+	{
+		if (memcmp(es + i, ES_AHBCheck, sizeof(ES_AHBCheck)) == 0)
+		{
+			es[i + 4] = 0x23FF;
+			DCFlushRange(es + i + 4, 2);
+			patched = true;
+			break;
+		}
+	}
+	if (!patched)
+	{
+		// The reload would lose AHB access, and LoadKernel needs it
+		gprintf("ES AHBPROT check not found: staying on IOS%d\r\n", IOS_GetVersion());
+		return;
+	}
+
+	s32 r = IOS_ReloadIOS(IOS_BASE_COPY_SLOT);
+	gprintf("IOS_ReloadIOS(%d): %d, now IOS%d v%d, AHB %08X\r\n", IOS_BASE_COPY_SLOT, r,
+		IOS_GetVersion(), IOS_GetRevision(), *(vu32*)0xCD800064);
+}
+
 extern vu32 FoundVersion;
 extern void _jmp813();
 int main(int argc, char **argv)
@@ -560,6 +611,7 @@ int main(int argc, char **argv)
 	__exception_setreload(10);
 //	u64 timeout = 0;
 	CheckForGecko();
+	SwitchToBaseIOS();
 	DCInvalidateRange(loader_stub, 0x1800);
 	memcpy(loader_stub, (void*)0x80001800, 0x1800);
 	RAMInit();
