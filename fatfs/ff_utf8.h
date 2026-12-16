@@ -35,6 +35,10 @@ FRESULT f_chdir_char(const char* path);
 FRESULT f_opendir_char(DIR* dp, const char* path);
 #endif /* _FS_MINIMIZE <= 1 */
 
+#if _FS_MINIMIZE == 0 && !_FS_READONLY
+FRESULT f_unlink_char(const char* path);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

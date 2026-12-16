@@ -339,6 +339,18 @@ bool LoadNinCFG(void)
 				ConfigLoaded = false;
 			break;
 
+		case 3: case 4: case 5: case 6: case 7: case 8: case 9: case 10: case 11:
+			// Before version 12 (no SlotBCard, no SlotACard).
+			if (BytesRead != sizeof(NIN_CFG) - 2 * NIN_CFG_SLOTB_CARD_LEN)
+				ConfigLoaded = false;
+			break;
+
+		case 12:
+			// No SlotACard.
+			if (BytesRead != sizeof(NIN_CFG) - NIN_CFG_SLOTB_CARD_LEN)
+				ConfigLoaded = false;
+			break;
+
 		default:
 			if (BytesRead != sizeof(NIN_CFG))
 				ConfigLoaded = false;
@@ -476,7 +488,21 @@ void UpdateNinCFG()
 		{
 			ncfg->WiiUGamepadSlot = 0;
 		}
+		// No Slot B library card, memory cards on the game's device.
+		memset(ncfg->SlotBCard, 0, sizeof(ncfg->SlotBCard));
+		ncfg->Config &= ~(NIN_CFG_SAVES_USB | NIN_CFG_HYBRID_EXI_A);
+		ncfg->Version = 12;
 	}
+	if (ncfg->Version == 12)
+	{
+		// The usual Slot A card.
+		memset(ncfg->SlotACard, 0, sizeof(ncfg->SlotACard));
+		ncfg->Version = 13;
+	}
+	// Only the loader sets these, from the cards in the slots.
+	ncfg->Config &= ~(NIN_CFG_HYBRID_EXI_A | NIN_CFG_CARD_HOTSWAP);
+	ncfg->SlotBCard[sizeof(ncfg->SlotBCard) - 1] = 0;
+	ncfg->SlotACard[sizeof(ncfg->SlotACard) - 1] = 0;
 }
 
 int CreateNewFile(const char *Path, unsigned int size)

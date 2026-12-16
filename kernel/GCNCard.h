@@ -84,6 +84,11 @@ u32 GCNCard_GetCode(int slot);
  */
 void GCNCard_SetBlockOffset_Erase(int slot, u32 data);
 
+const char *GCNCard_GetFilename(int slot);
+u8 *GCNCard_GetBase(int slot);
+u32 GCNCard_GetSize(int slot);
+void GCNCard_MarkSystemChanged(int slot);
+
 #ifdef DEBUG_EXI
 /**
  * Get the current block offset. (decoded value, for debugging purposes)

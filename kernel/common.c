@@ -209,6 +209,25 @@ void InitCurrentTime()
 #endif
 }
 
+/* newlib's gmtime() takes a 64-bit time_t here, so the kernel does its own (from Howard
+   Hinnant's days-to-civil algorithm). */
+void SecondsToDate(u32 secs, DateTime *dt)
+{
+	u32 days = secs / 86400, rest = secs % 86400;
+	dt->hour = rest / 3600;
+	dt->minute = (rest % 3600) / 60;
+	dt->second = rest % 60;
+	days += 719468;			// from 0000-03-01
+	const u32 era = days / 146097;
+	const u32 doe = days - era * 146097;
+	const u32 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	const u32 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	const u32 mp = (5 * doy + 2) / 153;
+	dt->day = doy - (153 * mp + 2) / 5 + 1;
+	dt->month = mp < 10 ? mp + 3 : mp - 9;
+	dt->year = yoe + era * 400 + (dt->month <= 2);
+}
+
 u32 GetCurrentTime()
 {
 	u32 curtime = read32(HW_TIMER);

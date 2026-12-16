@@ -19,8 +19,9 @@
 // Nintendont loader: Enable all functionality.
 #define _FS_MINIMIZE	0
 #else /* !__PPC__ */
-// Nintendont kernel: Use minimize level 2.
-#define _FS_MINIMIZE	2
+// Nintendont kernel: all functionality too (the memory card menu lists, makes and deletes
+// its dumps: kernel/CardTool.c).
+#define _FS_MINIMIZE	0
 #endif /* __PPC__ */
 /* This option defines minimization level to remove some basic API functions.
 /
@@ -166,13 +167,10 @@
 / Drive/Volume Configurations
 /---------------------------------------------------------------------------*/
 
-#ifdef __PPC__
 // Nintendont loader: Support both SD and USB at the same time.
+// Nintendont kernel: volume 0 is the game's device; volume 1 the USB drive holding the memory
+// cards when the game is on the SD card (NIN_CFG_SAVES_USB).
 #define _VOLUMES	2
-#else /* !__PPC__ */
-// Nintendont kernel: Only one device at a time.
-#define _VOLUMES	1
-#endif /* __PPC__ */
 /* Number of volumes (logical drives) to be used. */
 
 

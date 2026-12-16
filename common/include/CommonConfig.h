@@ -5,7 +5,13 @@
 #include "NintendontVersion.h"
 #include "Metadata.h"
 
-#define NIN_CFG_VERSION		0x0000000B
+#define NIN_CFG_VERSION		0x0000000D
+
+// Version 0x0C: SlotBCard, the memory card in Slot B, from the card library on the saves
+// device (/GameCube/Cards/<SlotBCard>.raw; created if missing). Empty = no Slot B card.
+#define NIN_CFG_SLOTB_CARD_LEN	48
+// Version 0x0D: SlotACard, Slot A's own card for a modified game that shares its game ID with
+// the original (/GameCube/Hacks/<SlotACard>.raw; created if missing). Empty = the usual card.
 
 #define NIN_CFG_MAXPAD 4
 
@@ -25,6 +31,8 @@ typedef struct NIN_CFG
 	signed char			VideoOffset;
 	unsigned char		NetworkProfile;
 	unsigned int		WiiUGamepadSlot;
+	char	SlotBCard[NIN_CFG_SLOTB_CARD_LEN];
+	char	SlotACard[NIN_CFG_SLOTB_CARD_LEN];
 } NIN_CFG;
 
 enum ninconfigbitpos
@@ -53,6 +61,17 @@ enum ninconfigbitpos
 	NIN_CFG_BIT_SKIP_IPL	= (18),
 	NIN_CFG_BIT_BBA_EMU		= (19),
 	NIN_CFG_BIT_HYBRID_EXI	= (20),
+	// Memory card images on the USB drive, in /GameCube/, while the game is on the SD card.
+	// The loader refuses to start without the USB drive.
+	NIN_CFG_BIT_SAVES_USB	= (21),
+	// Slot A held a real memory card when the game started (set by the loader only, with
+	// CARD_HOTSWAP below). Ignored on Wii U and for Triforce games.
+	NIN_CFG_BIT_HYBRID_EXI_A	= (22),
+	// Memory card hot swapping (set by the loader only, with Memcard Emulation on a Wii): each
+	// slot switches between its virtual card and a real card while the game runs, as a real
+	// card goes in or comes out. HYBRID_EXI and HYBRID_EXI_A then say which slots held a real
+	// card when the game started (B and A).
+	NIN_CFG_BIT_CARD_HOTSWAP	= (23),
 
 	// Internal kernel settings.
 	NIN_CFG_BIT_MC_SLOTB	= (31),	// Slot B image is loaded
@@ -83,6 +102,9 @@ enum ninconfig
 	NIN_CFG_SKIP_IPL	= (1<<NIN_CFG_BIT_SKIP_IPL),
 	NIN_CFG_BBA_EMU		= (1<<NIN_CFG_BIT_BBA_EMU),
 	NIN_CFG_HYBRID_EXI	= (1<<NIN_CFG_BIT_HYBRID_EXI),
+	NIN_CFG_SAVES_USB	= (1<<NIN_CFG_BIT_SAVES_USB),
+	NIN_CFG_HYBRID_EXI_A	= (1<<NIN_CFG_BIT_HYBRID_EXI_A),
+	NIN_CFG_CARD_HOTSWAP	= (1<<NIN_CFG_BIT_CARD_HOTSWAP),
 
 	NIN_CFG_MC_SLOTB	= (1<<NIN_CFG_BIT_MC_SLOTB),
 };
@@ -91,6 +113,11 @@ enum ninconfig
 	(!(wiiu) && !(triforce) && \
 	 (((config) & (NIN_CFG_MEMCARDEMU | NIN_CFG_HYBRID_EXI)) == \
 	  (NIN_CFG_MEMCARDEMU | NIN_CFG_HYBRID_EXI)))
+
+#define NIN_CFG_CARD_HOTSWAP_ACTIVE(config, wiiu, triforce) \
+	(!(wiiu) && !(triforce) && \
+	 (((config) & (NIN_CFG_MEMCARDEMU | NIN_CFG_CARD_HOTSWAP)) == \
+	  (NIN_CFG_MEMCARDEMU | NIN_CFG_CARD_HOTSWAP)))
 
 enum ninextrasettings
 {

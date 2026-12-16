@@ -57,5 +57,8 @@ static inline void W16(u32 Address, u16 Data)
 void wait_for_ppc(u8 multi);
 void InitCurrentTime();
 u32 GetCurrentTime();
+// The date and time of a count of seconds since 1970.
+typedef struct _DateTime { int year, month, day, hour, minute, second; } DateTime;
+void SecondsToDate(u32 secs, DateTime *dt);
 
 #endif

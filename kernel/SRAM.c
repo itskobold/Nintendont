@@ -210,3 +210,16 @@ void SRAM_SetFlashID(const u8 *base, int slot)
 	// Update the SRAM checksum.
 	SRAM_UpdateChecksum();
 }
+
+/**
+ * Clear the flash ID of a memory card in SRAM (as SRAM_Init() leaves it).
+ * @param slot Slot number. (0 or 1)
+ */
+void SRAM_ResetFlashID(int slot)
+{
+	if (slot != 0 && slot != 1)
+		return;
+	memset(sram.FlashID[slot], 0, sizeof(sram.FlashID[slot]));
+	sram.FlashIDChecksum[slot] = 0xFF;
+	SRAM_UpdateChecksum();
+}

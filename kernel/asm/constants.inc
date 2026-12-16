@@ -31,6 +31,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 .set	EXI_CMD_0,		0xD3026800
 .set	EXI_CMD_1,		0xD3026804
 
+# Memory card hot swapping (kernel EXI.h EXI_HOTSWAP): bits 0/1 Slot A/B on its real card,
+# bits 8/9 Slot A/B's virtual card hidden while the slot switches to its real card.
+.set	EXI_HOTSWAP,		0xD3026820
+
 /** Interrupts **/
 
 .set	IRQ_STATUS,		0xCC003000

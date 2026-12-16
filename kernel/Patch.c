@@ -550,6 +550,11 @@ static u32 HybridEXIPatchSize(const FuncPattern *pattern)
 	if (!EXIHybridEnabled())
 		return 0;
 
+	// The memory card's status: always "unlocked and ready" for a virtual card, but a real card
+	// must be asked (a locked card is unlocked first, or it returns scrambled data).
+	if (pattern->Patch == __CARDReadStatus || pattern->Patch == __CARDClearStatus)
+		return pattern->PatchLength;
+
 	switch (pattern->Group)
 	{
 		case FGROUP_EXIImm:
@@ -568,11 +573,19 @@ static u32 HybridEXIPatchSize(const FuncPattern *pattern)
 	}
 }
 
+/* Memory card hot swapping: the game's EXI routine runs for a channel whose slot is on its real
+   card (EXI_HOTSWAP), the emulated copy for the other channels (a slot on its virtual card, and
+   EXI channel 2). Every routine takes the channel in r3; r12 and cr0 are free at its entry. */
 static void PatchHybridEXI(u32 address, const u8 *original, u32 length, u32 emulatedSize)
 {
 	const u32 dispatch[] = {
-		0x2C030001, // cmpwi r3,1
-		0x4082000C, // bne emulated
+		0x28030001, // cmplwi r3,1
+		0x41810020, // bgt emulated (EXI 2)
+		0x3D80D302, // lis r12,EXI_HOTSWAP@h
+		0x818C6820, // lwz r12,EXI_HOTSWAP@l(r12)
+		0x7D8C1C30, // srw r12,r12,r3
+		0x718C0001, // andi. r12,r12,1: the channel's slot is on its real card?
+		0x4182000C, // beq emulated
 		0,          // displaced native instruction
 		0,          // b native+4
 		0           // emulated: b emulated copy
@@ -584,40 +597,95 @@ static void PatchHybridEXI(u32 address, const u8 *original, u32 length, u32 emul
 		dbgprintf("EXI: Unsupported hybrid entry at %08X: %08X\r\n", address, first);
 		Shutdown();
 	}
-	// Channel 1 (Slot B) runs the native SDK routine; channels 0 and 2 stay emulated.
 	u32 emulated = PatchCopy((const u8*)address, emulatedSize);
 	memcpy((void*)address, original, length);
 	u32 wrapper = PatchCopy((const u8*)dispatch, sizeof(dispatch));
-	write32(wrapper + 8, first);
-	PatchB(address + 4, wrapper + 12);
-	PatchB(emulated, wrapper + 16);
+	write32(wrapper + 28, first);
+	PatchB(address + 4, wrapper + 32);
+	PatchB(emulated, wrapper + 36);
 	PatchB(wrapper, address);
-	dbgprintf("EXI: Hybrid Slot B routine at %08X (emulated copy %08X).\r\n", address, emulated);
+	dbgprintf("EXI: Hot swap routine at %08X (emulated copy %08X).\r\n", address, emulated);
 }
 
+/* SetInterruptMask: the hardware interrupts of an emulated channel always stay closed: EXI 2,
+   and channel 0 or 1 while its slot is on its virtual card (EXI_HOTSWAP). r4 is the mask to
+   apply (a set bit closes an interrupt); r0, r12 and cr0 are free at the function's entry. */
 static void PatchHybridEXIMask(u32 address)
 {
 	const u32 stub[] = {
-		0x64840071, // oris r4,r4,0x0071: EXI 0 EXI/TC/EXT and EXI 2 EXI
+		0x64840001, // oris r4,r4,0x0001: EXI 2 EXI
 		0x60848000, // ori r4,r4,0x8000: EXI 2 TC
-		0, 0
+		0x3D80D302, // lis r12,EXI_HOTSWAP@h
+		0x818C6820, // lwz r12,EXI_HOTSWAP@l(r12)
+		0x71800001, // andi. r0,r12,1: Slot A on its real card?
+		0x40820008, // bne +8
+		0x64840070, // oris r4,r4,0x0070: EXI 0 EXI/TC/EXT
+		0x71800002, // andi. r0,r12,2: Slot B on its real card?
+		0x40820008, // bne +8
+		0x6484000E, // oris r4,r4,0x000E: EXI 1 EXI/TC/EXT
+		0, 0        // displaced first instruction, b back
 	};
 	u32 first = read32(address);
 	if ((first >> 26) == 16 || (first >> 26) == 18 || (first >> 26) == 19)
 	{
 		dbgprintf("EXI: Hybrid interrupt mask hook skipped at %08X: %08X\r\n", address, first);
+		// The channels' hardware interrupts follow the game alone: no switching.
+		EXIHotSwapLock();
 		return;
 	}
-	// EXI 0 and 2 are emulated, so their hardware interrupt masks always stay closed.
 	u32 hook = PatchCopy((const u8*)stub, sizeof(stub));
-	write32(hook + 8, first);
-	PatchB(address + 4, hook + 12);
+	write32(hook + 40, first);
+	PatchB(address + 4, hook + 44);
 	PatchB(hook, address);
-	dbgprintf("EXI: Hybrid EXI 0/2 hardware interrupts masked at %08X.\r\n", address);
+	dbgprintf("EXI: Hot swap interrupt mask hook at %08X.\r\n", address);
+}
+
+/* __OSDispatchInterrupt with hot swapping: each slot's status comes from HotSwapGateA/B (the
+   hardware's while the slot is on its real card, the virtual one otherwise); EXI 2's hardware
+   status is never dispatched (it is emulated).
+   SDK layout (checked against GAFE01): +0x114 lis r3,0xCC00 / lwz r4,0x6800(r3) (Slot A);
+   +0x14C lis r3,0xCC00 / addi r3,r3,0x6800 / lwz r4,0x14(r3) (Slot B), each followed by
+   rlwinm r3,r4 and cmplwi r3,0, which overwrite r3 and recompute cr0; +0x188 the same for
+   EXI 2 (lwz r4,0x28(r3)). The debug SDK only has Slot A's load at +0x138; its Slot B status
+   stays the hardware's, as without hybrid EXI. Without the gates, the slots stay as they
+   started. */
+/* Write value if the word is still the SDK's base load (lis r3,0xCC00), or that load already
+   pointed at the hardware (lis r3,0xCD80). */
+static void PatchEXIStatusBase(u32 address, u32 value)
+{
+	if (read32(address) == 0x3C60CC00 || read32(address) == 0x3C60CD80)
+		write32(address, value);
+}
+
+/* An unknown dispatcher layout: the slots stay as they started, each status read from the
+   hardware (real card) or the virtual status word (virtual card), wherever the usual
+   instructions are found. */
+static void PatchHybridEXIDispatchFixed(u32 address, bool debug, u32 initial)
+{
+	EXIHotSwapLock();
+	if (debug)
+	{
+		PatchEXIStatusBase(address + 0x138, (initial & EXI_HOTSWAP_REAL(0)) ? 0x3C60CD80 : 0x3C60C000);
+		if (!(initial & EXI_HOTSWAP_REAL(0)))
+			write32A(address + 0x13C, 0x83C30010, 0x83C36800, 1);
+		return;
+	}
+	PatchEXIStatusBase(address + 0x114, (initial & EXI_HOTSWAP_REAL(0)) ? 0x3C60CD80 : 0x3C60C000);
+	if (!(initial & EXI_HOTSWAP_REAL(0)))
+		write32A(address + 0x118, 0x80830010, 0x80836800, 1);
+	if (initial & EXI_HOTSWAP_REAL(1))
+		PatchEXIStatusBase(address + 0x14C, 0x3C60CD80);
+	else if (read32(address + 0x150) == 0x38636800 && read32(address + 0x154) == 0x80830014)
+	{
+		PatchEXIStatusBase(address + 0x14C, 0x3C60C000);
+		write32(address + 0x150, 0x38630014);
+		write32(address + 0x154, 0x80830000);
+	}
 }
 
 static void PatchHybridEXIDispatch(u32 address, bool debug)
 {
+	const u32 initial = EXIHotSwapInitial();
 	u32 slotA = address + (debug ? 0x138 : 0x114);
 	u32 originalBase = read32(slotA);
 	u32 originalLoad = read32(slotA + 4);
@@ -626,46 +694,59 @@ static void PatchHybridEXIDispatch(u32 address, bool debug)
 	{
 		dbgprintf("EXI: Hybrid IRQ dispatcher mismatch %08X: %08X %08X.\r\n",
 			slotA, originalBase, originalLoad);
-		Shutdown();
-	}
-	if (!debug)
-	{
-		u32 slotB = address + 0x14C;
-		u32 baseB = read32(slotB);
-		if ((baseB != 0x3C60CC00 && baseB != 0x3C60CD80) ||
-			read32(slotB + 4) != 0x38636800 || read32(slotB + 8) != 0x80830014)
-		{
-			dbgprintf("EXI: Hybrid Slot B IRQ dispatcher mismatch at %08X.\r\n", slotB);
-			Shutdown();
-		}
-		write32(slotB, 0x3C60CD80);
-		// EXI 2 is emulated; never dispatch its hardware status.
-		u32 channel2 = address + 0x188;
-		u32 base2 = read32(channel2);
-		if ((base2 == 0x3C60CC00 || base2 == 0x3C60CD80) &&
-			read32(channel2 + 4) == 0x38636800 && read32(channel2 + 8) == 0x80830028)
-			write32(channel2 + 8, 0x38800000); // li r4,0
-		else
-			dbgprintf("EXI: Hybrid EXI 2 IRQ dispatcher mismatch at %08X.\r\n", channel2);
+		PatchHybridEXIDispatchFixed(address, debug, initial);
+		return;
 	}
 	if (debug)
 	{
-		PatchBL(PatchCopy(HybridEXIGate_DBG, HybridEXIGate_DBG_size), slotA);
-		write32(slotA + 4, 0x60000000);
+		EXIHotSwapLock();
+		if (initial & EXI_HOTSWAP_REAL(0))
+			write32(slotA, 0x3C60CD80); // the real card's hardware status
+		else
+		{
+			PatchBL(PatchCopy(HybridEXIGate_DBG, HybridEXIGate_DBG_size), slotA);
+			write32(slotA + 4, 0x60000000);
+		}
+		dbgprintf("EXI: Hybrid IRQ dispatcher verified at %08X (debug).\r\n", address);
+		return;
 	}
-	else if ((read32(slotA + 8) & 0xFFFF0000) == 0x54830000 && read32(slotA + 12) == 0x28030000)
+
+	u32 slotB = address + 0x14C;
+	u32 baseB = read32(slotB);
+	if ((baseB != 0x3C60CC00 && baseB != 0x3C60CD80) ||
+		read32(slotB + 4) != 0x38636800 || read32(slotB + 8) != 0x80830014)
 	{
-		// The gate changes cr0; the next instructions recompute it.
-		PatchBL(PatchCopy(HybridEXIGate, HybridEXIGate_size), slotA);
+		dbgprintf("EXI: Hybrid Slot B IRQ dispatcher mismatch at %08X.\r\n", slotB);
+		PatchHybridEXIDispatchFixed(address, debug, initial);
+		return;
+	}
+	// EXI 2 is emulated; never dispatch its hardware status.
+	u32 channel2 = address + 0x188;
+	u32 base2 = read32(channel2);
+	if ((base2 == 0x3C60CC00 || base2 == 0x3C60CD80) &&
+		read32(channel2 + 4) == 0x38636800 && read32(channel2 + 8) == 0x80830028)
+		write32(channel2 + 8, 0x38800000); // li r4,0
+	else
+		dbgprintf("EXI: Hybrid EXI 2 IRQ dispatcher mismatch at %08X.\r\n", channel2);
+
+	// The gates change r3, r4 and cr0; the next instructions recompute r3 and cr0.
+	const bool gateA = (read32(slotA + 8) & 0xFFFF0000) == 0x54830000 && read32(slotA + 12) == 0x28030000;
+	const bool gateB = (read32(slotB + 12) & 0xFFFF0000) == 0x54830000 && read32(slotB + 16) == 0x28030000;
+	if (gateA && gateB)
+	{
+		PatchBL(PatchCopy(HotSwapGateA, HotSwapGateA_size), slotA);
 		write32(slotA + 4, 0x60000000);
+		PatchBL(PatchCopy(HotSwapGateB, HotSwapGateB_size), slotB);
+		write32(slotB + 4, 0x60000000);
+		write32(slotB + 8, 0x60000000);
+		EXIHotSwapReady();
 	}
 	else
 	{
-		dbgprintf("EXI: Hybrid Slot A IRQ gate skipped at %08X.\r\n", slotA);
-		write32(slotA, 0x3C60C000);
-		write32(slotA + 4, 0x80830010);
+		dbgprintf("EXI: Hybrid IRQ gates skipped at %08X.\r\n", address);
+		PatchHybridEXIDispatchFixed(address, debug, initial);
 	}
-	dbgprintf("EXI: Hybrid IRQ dispatcher verified at %08X (debug=%u).\r\n", address, debug);
+	dbgprintf("EXI: Hybrid IRQ dispatcher verified at %08X.\r\n", address);
 }
 
 void PatchJmpToMEM2( u32 dst, u32 src )
@@ -1906,6 +1987,8 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 	u8 *hash  = (u8*)malloca( 0x14, 0x40 );
 	/* Widescreen Hacks */
 	u32 MTXPerspectiveOffset = 0, MTXLightPerspectiveOffset = 0;
+	/* Memory card hot swapping */
+	bool CardFlashIDPatched = false;
 
 	i = 0;
 	while(i < Length)
@@ -2185,6 +2268,31 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 						j += 4;
 					}
 				}
+			}
+			/* Memory card hot swapping: the CARD library's VerifyID compares a card header's serial
+			   with the flash ID the console's SRAM holds for the slot. Unlocking a real card stores
+			   that card's flash ID there (in the game's SRAM copy); a virtual card is never unlocked
+			   (it reports itself unlocked), so after a real card the virtual one would fail the check
+			   and look corrupted. A real card always passes it, so the check is skipped: the
+			   mismatch branch (lbz / lbz / addc / clrlwi / cmplw / beq / li r3,0 /
+			   bl __OSUnlockSramEx / li r3,CARD_RESULT_BROKEN) becomes unconditional.
+			   Found the same in GAFE01, GC6E01, GXXE01, GM4E01, GM8E01, GPIE01, GFZE01, G8ME01. */
+			if (!CardFlashIDPatched && EXIHybridEnabled() && i >= 8 &&
+				(BufAt0 & 0xFC0007FE) == 0x7C000014 &&		// addc rD,rA,rB
+				(BufAt4 & 0xFC00FFFF) == 0x5400063E &&		// clrlwi rA,rS,24
+				(read32((u32)Buffer+i+8) & 0xFC6007FF) == 0x7C000040 &&	// cmplw rA,rB
+				read32((u32)Buffer+i+12) == 0x41820014 &&		// beq +0x14
+				read32((u32)Buffer+i+16) == 0x38600000 &&		// li r3,0
+				(read32((u32)Buffer+i+20) & 0xFC000003) == 0x48000001 &&	// bl
+				read32((u32)Buffer+i+24) == 0x3860FFFA &&		// li r3,-6
+				(read32((u32)Buffer+i-4) & 0xFC000000) == 0x88000000 &&	// lbz
+				(read32((u32)Buffer+i-8) & 0xFC000000) == 0x88000000)	// lbz
+			{
+				write32((u32)Buffer+i+12, 0x48000014); // b +0x14: the flash ID matches
+				printpatchfound("VerifyID", "flash ID", (u32)Buffer+i+12);
+				CardFlashIDPatched = true;
+				i += 28;
+				continue;
 			}
 			if((PatchCount & FPATCH_CARDUnlock) == 0)
 			{
@@ -2567,7 +2675,7 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 						nativeEXI = malloc(CurPatterns[j].Length);
 						if (nativeEXI == NULL)
 						{
-							dbgprintf("EXI: Cannot preserve native Slot B function.\r\n");
+							dbgprintf("EXI: Cannot preserve a native EXI function.\r\n");
 							Shutdown();
 						}
 						memcpy(nativeEXI, (void*)FOffset, CurPatterns[j].Length);
@@ -2794,7 +2902,7 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 								break;
 							}
 							u32 handler = EXIHybridEnabled() ?
-								PatchCopy(TCIntrruptHandlerHybrid, TCIntrruptHandlerHybrid_size) :
+								PatchCopy(TCIntrruptHandlerHotSwap, TCIntrruptHandlerHotSwap_size) :
 								PatchCopy(TCIntrruptHandler, TCIntrruptHandler_size);
 							PatchBL(handler, FOffset + PatchOffset);
 							printpatchfound(CurPatterns[j].Name, CurPatterns[j].Type, FOffset + PatchOffset);

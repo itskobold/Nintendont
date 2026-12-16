@@ -114,9 +114,236 @@ static u32 EXI2IRQStatus	= 0;
 
 static u8 *ambbBackupMem;
 
+/* Memory card hot swapping. Each slot is either on its real card (the game's own EXI routines
+   drive the channel) or on its virtual card (emulated); EXI channel 2 is always emulated.
+   A switch looks to the game like a card being swapped on a GameCube:
+   - The slot's virtual card is hidden and the game gets a virtual "card removed" (EXT)
+     interrupt, so it lets go of the card it had mounted (a real card coming out also raises
+     the real card's own EXT interrupt; the virtual one covers a game that missed it).
+   - A moment later the slot shows its new card, which the game finds as a newly inserted card:
+     the virtual card is shown again, or the slot goes to the real card.
+   A switch to the real card waits until the card has been in for a while and the virtual card
+   is idle; a switch back waits until the slot has been empty for a while and the game's
+   routines have left the channel. */
+
+// The hardware EXI registers of channel 0 and 1, as the ARM sees them.
+#define EXI_HW_CSR(chan)	(0x0D806800 + (chan) * 0x14)	// parameter (status) register
+#define EXI_HW_CR(chan)		(0x0D80680C + (chan) * 0x14)	// control register
+#define EXI_CSR_EXT		0x1000	// a device is connected
+#define EXI_CSR_CS		0x0380	// a device is selected
+#define EXI_CSR_CLK		0x0070
+#define EXI_CSR_ACK		0x080A	// EXTINT, TCINT and EXIINT (write 1 to clear)
+#define EXI_STATUS_EXT		0x0800	// the EXT interrupt bit in a (virtual) status word
+
+#define HOTSWAP_MS(ms)		((ms) * 1898)	// HW_TIMER ticks
+#define HOTSWAP_POLL		HOTSWAP_MS(10)
+#define HOTSWAP_SETTLE		HOTSWAP_MS(500)	// a card must be in (or out) this long
+#define HOTSWAP_IDLE		HOTSWAP_MS(100)	// no virtual card command for this long
+#define HOTSWAP_EXT_WINDOW	HOTSWAP_MS(300)	// time for the game to take the EXT interrupt
+
+typedef struct _HotSwapSlot {
+	bool changed;		// the real card's presence differs from the slot's card since changedAt
+	u32 changedAt;
+	bool switching;		// switching since switchAt, to the real card (toReal) or the virtual one
+	bool toReal;
+	u32 switchAt;
+} HotSwapSlot;
+
+static HotSwapSlot HotSwap[2];
+static u32 HotSwapWord = 0;	// EXI_HOTSWAP
+static bool HotSwapStarted = false;
+static bool HotSwapLocked = false;
+static bool HotSwapPaused = false;	// the memory card menu is open (the game is frozen)
+static u32 HotSwapPollAt = 0;
+static u32 ExtPending = 0;	// virtual EXT interrupts to deliver, a bit per slot
+static u32 LastCommand[3] = {0, 0, 0};	// HW_TIMER of each channel's last emulated command
+static u32 LastInterrupt = 0;	// HW_TIMER of the last virtual EXI interrupt
+
 bool EXIHybridEnabled(void)
 {
-	return NIN_CFG_HYBRID_EXI_ACTIVE(ncfg->Config, IsWiiU(), TRIGame);
+	return NIN_CFG_CARD_HOTSWAP_ACTIVE(ncfg->Config, IsWiiU(), TRIGame);
+}
+
+u32 EXIHotSwapInitial(void)
+{
+	u32 real = 0;
+	if (ConfigGetConfig(NIN_CFG_HYBRID_EXI_A))
+		real |= EXI_HOTSWAP_REAL(0);
+	if (ConfigGetConfig(NIN_CFG_HYBRID_EXI))
+		real |= EXI_HOTSWAP_REAL(1);
+	return real;
+}
+
+static void HotSwapPublish(void)
+{
+	write32(EXI_HOTSWAP, HotSwapWord);
+	sync_after_write((void*)EXI_HOTSWAP, 0x20);
+}
+
+void EXIHotSwapReady(void)
+{
+	if (!HotSwapStarted && !HotSwapLocked)
+		dbgprintf("EXI: Memory card hot swapping is on.\r\n");
+	HotSwapStarted = true;
+}
+
+void EXIHotSwapLock(void)
+{
+	if (!HotSwapLocked)
+		dbgprintf("EXI: Memory card hot swapping is off for this game.\r\n");
+	HotSwapLocked = true;
+}
+
+/* A slot's virtual status word: 0x10 (Slot A) or 0x14 (Slot B). */
+static void HotSwapClearStatus(int slot)
+{
+	sync_before_read((void*)0, 0x20);
+	write32(0x10 + slot * 4, 0);
+	sync_after_write((void*)0, 0x20);
+}
+
+/* Hide the slot's card and tell the game it came out; the slot is virtual (and hidden) until
+   the switch ends. */
+static void HotSwapBegin(int slot, bool toReal, u32 now)
+{
+	HotSwapSlot *const s = &HotSwap[slot];
+	s->changed = false;
+	s->switching = true;
+	s->toReal = toReal;
+	s->switchAt = now;
+	if (HotSwapWord & EXI_HOTSWAP_REAL(slot))
+	{
+		// The slot leaves its real card (taken out, or shown as put back in after the memory
+		// card menu wrote it): until the switch ends the game's interrupts for it are emulated.
+		// Close the channel's hardware ones and clear any it raised (the card's own interrupt
+		// after an erase or write), or one would stay pending with nothing to clear it and
+		// the game would never leave its interrupt handler.
+		write32(EXI_HW_CSR(slot), (read32(EXI_HW_CSR(slot)) & EXI_CSR_CLK) | EXI_CSR_ACK);
+	}
+	HotSwapWord = (HotSwapWord & ~EXI_HOTSWAP_REAL(slot)) | EXI_HOTSWAP_HIDDEN(slot);
+	HotSwapPublish();
+	ExtPending |= 1 << slot;
+	EXIInterrupt();
+	dbgprintf("EXI: Slot %c: the real memory card went %s.\r\n", 'A' + slot, toReal ? "in" : "out");
+}
+
+/* Show the slot's new card. */
+static void HotSwapEnd(int slot)
+{
+	HotSwapSlot *const s = &HotSwap[slot];
+	s->switching = false;
+	ExtPending &= ~(1 << slot);
+	// No stale EXT for the card the game is about to find.
+	HotSwapClearStatus(slot);
+	HotSwapWord &= ~EXI_HOTSWAP_HIDDEN(slot);
+	if (s->toReal)
+		HotSwapWord |= EXI_HOTSWAP_REAL(slot);
+	HotSwapPublish();
+	// The EXI interrupt flag stays set after an EXT (only the TC handler clears it): clear it
+	// once no other virtual interrupt can be waiting.
+	if (!EXI_IRQ && TimerDiffTicks(LastInterrupt) > HOTSWAP_MS(50))
+	{
+		write32(EXI_INT, 0);
+		sync_after_write((void*)EXI_INT, 0x20);
+	}
+	dbgprintf("EXI: Slot %c: on the %s memory card.\r\n", 'A' + slot, s->toReal ? "real" : "virtual");
+}
+
+void EXIHotSwapUpdate(void)
+{
+	if (!HotSwapStarted || HotSwapLocked || HotSwapPaused || TimerDiffTicks(HotSwapPollAt) < HOTSWAP_POLL)
+		return;
+	const u32 now = read32(HW_TIMER);
+	HotSwapPollAt = now;
+
+	int slot;
+	for (slot = 0; slot < 2; slot++)
+	{
+		HotSwapSlot *const s = &HotSwap[slot];
+		const u32 csr = read32(EXI_HW_CSR(slot));
+		const bool present = (csr & EXI_CSR_EXT) != 0;
+
+		if (s->switching)
+		{
+			if (TimerDiffTicks(s->switchAt) >= HOTSWAP_EXT_WINDOW)
+			{
+				HotSwapEnd(slot);
+				continue;
+			}
+			// Keep the EXT interrupt in front of the game: an EXI interrupt it took first
+			// (a higher priority one) may have cleared the virtual interrupt flag.
+			sync_before_read((void*)EXI_INT, 0x20);
+			if (!EXI_IRQ && read32(EXI_INT) == 0)
+				EXIInterrupt();
+			continue;
+		}
+
+		const bool real = (HotSwapWord & EXI_HOTSWAP_REAL(slot)) != 0;
+		if (present == real)
+		{
+			s->changed = false;
+			continue;
+		}
+		if (!s->changed)
+		{
+			s->changed = true;
+			s->changedAt = now;
+			continue;
+		}
+		if (TimerDiffTicks(s->changedAt) < HOTSWAP_SETTLE || EXI_IRQ)
+			continue;
+		if (real)
+		{
+			// The real card came out: wait until the game's routines have left the channel
+			// (no device selected, no transfer).
+			if ((csr & EXI_CSR_CS) || (read32(EXI_HW_CR(slot)) & 1))
+				continue;
+		}
+		else
+		{
+			// A real card went in: only between the game's commands to the virtual card.
+			if (TimerDiffTicks(LastCommand[slot]) < HOTSWAP_IDLE)
+				continue;
+			sync_before_read((void*)EXI_BASE, 0x20);
+			if (read32(EXI_CMD_0) != 0)
+				continue;
+		}
+		HotSwapBegin(slot, !real, now);
+	}
+}
+
+bool EXIHotSwapActive(void)
+{
+	return HotSwapStarted && !HotSwapLocked;
+}
+
+/* The memory card menu (CardTool.c) freezes the game: no switches meanwhile, and the ones it
+   interrupted start their time again, so the game still gets to take their interrupts. */
+void EXIHotSwapPause(bool pause)
+{
+	if (!pause && HotSwapPaused)
+	{
+		const u32 now = read32(HW_TIMER);
+		int slot;
+		for (slot = 0; slot < 2; slot++)
+		{
+			HotSwap[slot].changed = false;
+			if (HotSwap[slot].switching)
+				HotSwap[slot].switchAt = now;
+		}
+		HotSwapPollAt = now;
+	}
+	HotSwapPaused = pause;
+}
+
+/* A card was changed behind the game's back (the real one, or the virtual one): if the slot
+   shows that card, show it as taken out and put back in, so the game reads it again. */
+void EXIHotSwapRefresh(int slot, bool real)
+{
+	if (!EXIHotSwapActive() || HotSwapPaused || HotSwap[slot].switching ||
+		((HotSwapWord & EXI_HOTSWAP_REAL(slot)) != 0) != real)
+		return;
+	HotSwapBegin(slot, real, read32(HW_TIMER));
 }
 
 void EXIInit(void)
@@ -139,18 +366,26 @@ void EXIInit(void)
 	// EXI has been initialized.
 	exi_inited = true;
 
-	// If memory card emulation is enabled, load the card images.
+	// If memory card emulation is enabled, load the card images (also behind a real card:
+	// with hot swapping, the slot returns to its virtual card when the real one comes out).
 	if (ConfigGetConfig(NIN_CFG_MEMCARDEMU))
 	{
 		// Load Slot A.
 		GCNCard_Load(0);
 
 		// Load Slot B.
-		if (EXIHybridEnabled())
-			dbgprintf("EXI: Hybrid EXI mode: virtual Slot A, physical Slot B.\r\n");
-		else if (TRIGame == 0)
+		if (TRIGame == 0)
 			GCNCard_Load(1);
+
+		if (EXIHybridEnabled())
+		{
+			HotSwapWord = EXIHotSwapInitial();
+			dbgprintf("EXI: Hot swapping, real memory cards at the start: A %s, B %s.\r\n",
+				(HotSwapWord & EXI_HOTSWAP_REAL(0)) ? "yes" : "no",
+				(HotSwapWord & EXI_HOTSWAP_REAL(1)) ? "yes" : "no");
+		}
 	}
+	HotSwapPublish();
 }
 
 extern vu32 TRIGame;
@@ -187,9 +422,11 @@ bool EXICheckTimer(void)
 }
 void EXIInterrupt(void)
 {
-	write32( 0x10, IRQ_Cause[0] );
-	write32( 0x14, IRQ_Cause[1] );
+	// A slot switching to its real card also reports the virtual card removed (EXT).
+	write32( 0x10, IRQ_Cause[0] | ((ExtPending & 1) ? EXI_STATUS_EXT : 0) );
+	write32( 0x14, IRQ_Cause[1] | ((ExtPending & 2) ? EXI_STATUS_EXT : 0) );
 	write32( 0x18, IRQ_Cause[2] );
+	LastInterrupt = read32(HW_TIMER);
 	sync_after_write( (void*)0, 0x20 );
 	write32( EXI_INT, 0x10 ); // EXI IRQ
 	sync_after_write( (void*)EXI_INT, 0x20 );
@@ -729,6 +966,10 @@ void EXIUpdateRegistersNEW( void )
 					switch (EXI_DEVICE_NUMBER(chn, dev))
 					{
 						case EXI_DEV_MEMCARD_A:
+							// Hidden while the slot switches to its real card.
+							ret = !(HotSwapWord & EXI_HOTSWAP_HIDDEN(0));
+							break;
+
 						case EXI_DEV_MASK_ROM_RTC_SRAM_UART:
 						case EXI_DEV_SP1:
 							// Device is present.
@@ -738,7 +979,7 @@ void EXIUpdateRegistersNEW( void )
 
 #ifdef GCNCARD_ENABLE_SLOT_B
 						case EXI_DEV_MEMCARD_B:
-							ret = GCNCard_IsEnabled(1);
+							ret = GCNCard_IsEnabled(1) && !(HotSwapWord & EXI_HOTSWAP_HIDDEN(1));
 							break;
 #endif /* GCNCARD_ENABLE_SLOT_B */
 
@@ -752,6 +993,8 @@ void EXIUpdateRegistersNEW( void )
 					EXICommand[chn] = 0;
 				}
 
+				if (chn <= 2)
+					LastCommand[chn] = read32(HW_TIMER);
 				write32( EXI_CMD_1, ret );
 				write32( EXI_CMD_0, 0 );
 				sync_after_write((void*)EXI_BASE, 0x20);
@@ -767,6 +1010,8 @@ void EXIUpdateRegistersNEW( void )
 				{
 					data = P2C(data);
 				}
+				if (chn <= 2)
+					LastCommand[chn] = read32(HW_TIMER);
 				
 				//dbgprintf("EXIImm( %u, %p, %u, %u, Dev:%u EC:%u )\r\n", chn, data, len, mode, Device, EXICommand );
 				switch (EXI_DEVICE_NUMBER(chn, EXIDeviceSelect[chn&3]))
@@ -803,6 +1048,8 @@ void EXIUpdateRegistersNEW( void )
 				ptr	= (u8*)P2C(read32(EXI_CMD_1));
 				len	= command& 0xFFFF;
 				mode	= (command >> 16) & 0xF;
+				if (chn <= 2)
+					LastCommand[chn] = read32(HW_TIMER);
 				
 				//dbgprintf("EXIDMA( %u, %p, %u, %u )\r\n", chn, ptr, len, mode );
 				switch (EXI_DEVICE_NUMBER(chn, EXIDeviceSelect[chn&3]))

@@ -13,6 +13,16 @@ EXIProbe:
 	andi.	r4,	r4,	0x8		# Check if memory card emulation is enabled.
 	beq	False				# Memory card emulation is not enabled.
 
+	cmplwi	r3,	1			# Only Slot A and Slot B hold memory cards.
+	bgt	False
+
+	# Hot swapping: a virtual card is hidden while its slot switches to a real card.
+	lis	r4,	EXI_HOTSWAP@h
+	lwz	r4,	EXI_HOTSWAP@l(r4)
+	srw	r4,	r4,	r3
+	andi.	r4,	r4,	0x100
+	bne	Hidden
+
 	cmpwi	r3,	0			# Check if EXIProbe() was called for Slot A.
 	beq	True				# If so, the card is definitely present.
 
@@ -27,6 +37,17 @@ EXIProbe:
 False:
 	# No EXI device is present on this channel.
 	li	r3,	0
+	blr
+
+Hidden:
+	# The slot is empty for now. As the SDK's probe does for an empty slot, restart its
+	# card detection (Slot A: 0x800030C0, Slot B: 0x800030C4), so the real card is read
+	# as a new card.
+	slwi	r3,	r3,	2
+	lis	r4,	0x8000
+	or	r4,	r4,	r3
+	li	r3,	0
+	stw	r3,	0x30C0(r4)
 	blr
 
 True:

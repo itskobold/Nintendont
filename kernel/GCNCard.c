@@ -5,15 +5,18 @@
 #include "Config.h"
 #include "debug.h"
 #include "ff_utf8.h"
+#include "string.h"
 
 // Triforce variables.
 extern vu32 TRIGame;
+// "1:" while the memory cards are on the USB drive and the game on the SD card (main.c).
+extern const char *SavesDrive;
 
 // Memory Card context.
 static u8 *const GCNCard_base = (u8*)(0x11000000);
 
 typedef struct _GCNCard_ctx {
-	char filename[0x20];    // Memory Card filename.
+	char filename[0x60];    // Memory Card filename.
 	u8 *base;               // Base address.
 	u32 size;               // Size, in bytes.
 	u32 code;               // Memory card "code".
@@ -91,9 +94,31 @@ int GCNCard_Load(int slot)
 	// Set up the Memory Card context.
 	GCNCard_ctx *const ctx = &memCard[slot];
 	GCNCard_InitCtx(ctx);
-	memcpy(ctx->filename, "/saves/", 7);
-	char *fname_ptr = &ctx->filename[7];
-	if (ConfigGetConfig(NIN_CFG_MC_MULTI))
+	// The memory cards' folder: /GameCube/ on the saves device (NIN_CFG_SAVES_USB: the USB
+	// drive, which may be volume 1), else /saves/ on the game's device.
+	const char *cardDir = ConfigGetConfig(NIN_CFG_SAVES_USB) ? "/GameCube/" : "/saves/";
+	char *fname_ptr = &ctx->filename[_sprintf(ctx->filename, "%s%s", SavesDrive, cardDir)];
+#ifdef GCNCARD_ENABLE_SLOT_B
+	if (slot == 1 && ncfg->SlotBCard[0] != 0)
+	{
+		// Slot B holds a card from the card library: <cardDir>Cards/<SlotBCard>.raw
+		char name[NIN_CFG_SLOTB_CARD_LEN];
+		memcpy(name, ncfg->SlotBCard, sizeof(name));
+		name[sizeof(name) - 1] = 0;
+		_sprintf(fname_ptr, "Cards/%s.raw", name);
+	}
+	else
+#endif /* GCNCARD_ENABLE_SLOT_B */
+	if (ncfg->SlotACard[0] != 0 && !ConfigGetConfig(NIN_CFG_MC_MULTI))
+	{
+		// A modified game's own cards, apart from the original's:
+		// <cardDir>Hacks/<SlotACard>.raw, and <SlotACard>_B.raw in Slot B
+		char name[NIN_CFG_SLOTB_CARD_LEN];
+		memcpy(name, ncfg->SlotACard, sizeof(name));
+		name[sizeof(name) - 1] = 0;
+		_sprintf(fname_ptr, slot ? "Hacks/%s_B.raw" : "Hacks/%s.raw", name);
+	}
+	else if (ConfigGetConfig(NIN_CFG_MC_MULTI))
 	{
 		// "Multi" mode enabled. (one card for all saves, per region)
 		memcpy(fname_ptr, "ninmem", 6);
@@ -218,7 +243,14 @@ int GCNCard_Load(int slot)
 			f_close(&fd);
 			return -4;
 		}
-		ctx->base = memCard[0].base + memCard[0].size;
+		if (memCard[0].size == 0)
+		{
+			// Only Slot B is virtual (Slot A is a real card): it starts at GCNCard_base.
+			ctx->base = GCNCard_base;
+			ConfigSetMemcardBlocks(FindBlocks);
+		}
+		else
+			ctx->base = memCard[0].base + memCard[0].size;
 	}
 #else /* !GCNCARD_ENABLE_SLOT_B */
 	// Slot A starts at GCNCard_base.
@@ -358,6 +390,34 @@ void GCNCard_Save(void)
 			ctx->changed_system = false;
 		}
 	}
+}
+
+/** The memory card menu (CardTool.c) erases saves on a loaded card in place. **/
+
+/* The slot's card file ("1:/GameCube/GC6E.raw"), or NULL with no card loaded. */
+const char *GCNCard_GetFilename(int slot)
+{
+	return GCNCard_IsEnabled(slot) ? memCard[slot].filename : NULL;
+}
+
+/* The slot's card image in memory and its size (0 with no card loaded). */
+u8 *GCNCard_GetBase(int slot)
+{
+	return GCNCard_IsEnabled(slot) ? memCard[slot].base : NULL;
+}
+
+u32 GCNCard_GetSize(int slot)
+{
+	return GCNCard_IsEnabled(slot) ? memCard[slot].size : 0;
+}
+
+/* The system area (header, directory, block map) was changed in memory: save it. */
+void GCNCard_MarkSystemChanged(int slot)
+{
+	if (!GCNCard_IsEnabled(slot))
+		return;
+	memCard[slot].changed = true;
+	memCard[slot].changed_system = true;
 }
 
 /** Functions used by EXIDeviceMemoryCard(). **/

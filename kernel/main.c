@@ -31,6 +31,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "Stream.h"
 #include "HID.h"
 #include "EXI.h"
+#include "CardTool.h"
 #include "sock.h"
 #include "GCNCard.h"
 #include "debug.h"
@@ -52,6 +53,11 @@ extern u32 s_size;
 extern u32 s_cnt;
 
 static FATFS *fatfs = NULL;
+// Volume 1: the USB drive with the memory cards while the game is on the SD card.
+static FATFS *savesfs = NULL;
+static const WCHAR savesDevName[3] = { 0x0031, 0x003A, 0x0000 };	// "1:"
+// "1:" while the memory cards are on volume 1, else "" (the game's device). Used by GCNCard.c.
+const char *SavesDrive = "";
 //this is just a single / as u16, easier to write in hex
 static const WCHAR fatDevName[2] = { 0x002F, 0x0000 };
 
@@ -165,6 +171,21 @@ int _main( int argc, char *argv[] )
 		mdelay(4000);
 		Shutdown();
 	}
+	/* The memory cards are on the USB drive while the game is on the SD card: start it too.
+	   (The SD card always has 512-byte sectors; s_size is now the USB drive's.) */
+	const bool SavesUSB = !UseUSB && ConfigGetConfig(NIN_CFG_SAVES_USB) && ConfigGetConfig(NIN_CFG_MEMCARDEMU);
+	if(SavesUSB)
+	{
+		ret = USBStorage_Startup();
+		dbgprintf("USB (saves):Drive size: %dMB SectorSize:%d\r\n", s_cnt / 1024 * s_size / 1024, s_size);
+		if(ret != 1)
+		{
+			dbgprintf("Saves device Init failed:%d\r\n", ret );
+			BootStatusError(-2, ret);
+			mdelay(4000);
+			Shutdown();
+		}
+	}
 
 	//Verification if we can read from disc
 	if(memcmp(ConfigGetGamePath(), "di", 3) == 0)
@@ -184,6 +205,19 @@ int _main( int argc, char *argv[] )
 		BootStatusError(-3, res);
 		mdelay(4000);
 		Shutdown();
+	}
+	if(SavesUSB)
+	{
+		savesfs = (FATFS*)malloca( sizeof(FATFS), 32 );
+		res = f_mount( savesfs, savesDevName, 1 );
+		if( res != FR_OK )
+		{
+			dbgprintf("ES:f_mount() of the saves device failed:%d\r\n", res );
+			BootStatusError(-3, res);
+			mdelay(4000);
+			Shutdown();
+		}
+		SavesDrive = "1:";
 	}
 	
 	BootStatus(4, 0, 0);
@@ -440,6 +474,8 @@ int _main( int argc, char *argv[] )
 		DIUpdateRegisters();
 		#ifdef PATCHALL
 		EXIUpdateRegistersNEW();
+		EXIHotSwapUpdate();
+		CardToolUpdate();
 		GCAMUpdateRegisters();
 		BTUpdateRegisters();
 		HIDUpdateRegisters(0);
@@ -494,11 +530,19 @@ int _main( int argc, char *argv[] )
 			}
 		}
 		if(reset_status == 0x4DEA)
+		{
 			PatchGame();
+			#ifdef PATCHALL
+			CardToolGameBooted();
+			#endif
+		}
 		if(reset_status == 0x5DEA)
 		{
 			SetIPL();
 			PatchGame();
+			#ifdef PATCHALL
+			CardToolGameBooted();
+			#endif
 		}
 		if(reset_status == 0x6DEA)
 		{
@@ -553,11 +597,21 @@ int _main( int argc, char *argv[] )
 	f_mount(NULL, fatDevName, 1);
 	free(fatfs);
 	fatfs = NULL;
+	if(savesfs != NULL)
+	{
+		f_mount(NULL, savesDevName, 1);
+		free(savesfs);
+		savesfs = NULL;
+	}
 
 	if(UseUSB)
 		USBStorage_Shutdown();
 	else
+	{
 		SDHCShutdown();
+		if(SavesDrive[0] != 0)
+			USBStorage_Shutdown();
+	}
 
 //make sure drive led is off before quitting
 	if( access_led ) clear32(HW_GPIO_OUT, GPIO_SLOT_LED);

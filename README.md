@@ -14,7 +14,7 @@ A Wii Homebrew Project to play GC Games on Wii and vWii on Wii U
 * Custom button layout when using HID controllers
 * Cheat code support
 * Changeable configuration of various settings
-* Reset/Power off via button combo (R + Z + Start) (R + Z + B + D-Pad Down)
+* This fork: no reset or exit button combos; hold Start + Z for the memory card menu (B, then B again, returns to the loader).
 * Advanced video mode patching, force progressive and force 16:9 widescreen
 * Auto boot from loader
 * Disc switching

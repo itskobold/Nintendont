@@ -42,6 +42,8 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "multidol_ldr_bin.h"
 #include "stub_bin.h"
 #include "IOSInterface_bin.h"
+#include "CardMenu_bin.h"
+#include "../../common/include/CardMenu.h"
 #include "titles.h"
 #include "ipl.h"
 #include "HID.h"
@@ -1112,13 +1114,98 @@ int main(int argc, char **argv)
 			ncfg->Language = NIN_LAN_ENGLISH;
 	}
 
+	/* Memory card hot swapping (Wii with GameCube ports): a real memory card in a slot replaces
+	   that slot's virtual card, while the game runs too. The kernel switches a slot to the real
+	   card when one goes in and back to the virtual card when it comes out, and the game sees
+	   each switch as a card change. HYBRID_EXI_A and HYBRID_EXI say which slots hold a real card
+	   now. Triforce games keep their own setup (see below). */
+	const u32 ConfigBeforeCards = ncfg->Config;
+	ncfg->Config &= ~(NIN_CFG_CARD_HOTSWAP | NIN_CFG_HYBRID_EXI_A);
+	if ((ncfg->Config & NIN_CFG_MEMCARDEMU) && !IsWiiU())
+	{
+		s32 memSize, sectSize;
+		const bool realA = CARD_ProbeEx(EXI_CHANNEL_0, &memSize, &sectSize) == CARD_ERROR_READY;
+		const bool realB = CARD_ProbeEx(EXI_CHANNEL_1, &memSize, &sectSize) == CARD_ERROR_READY;
+		gprintf("Memory cards in the slots: A %s, B %s\r\n", realA ? "yes" : "no", realB ? "yes" : "no");
+		ncfg->Config &= ~NIN_CFG_HYBRID_EXI;
+		ncfg->Config |= NIN_CFG_CARD_HOTSWAP;
+		if (realA)
+			ncfg->Config |= NIN_CFG_HYBRID_EXI_A;
+		if (realB)
+			ncfg->Config |= NIN_CFG_HYBRID_EXI;
+		/* Unlock the real cards (mounting does it, with the DSP), so the memory card menu can
+		   read and write them in the game. A card stays unlocked until it comes out; a game
+		   unlocks the ones that go in later when it uses them. */
+		if (realA || realB)
+		{
+			static u8 CardWork[CARD_WORKAREA] ATTRIBUTE_ALIGN(32);
+			CARD_Init("NINT", "00");
+			int chan;
+			for (chan = 0; chan < 2; chan++)
+			{
+				if (!(chan == 0 ? realA : realB))
+					continue;
+				s32 ret = CARD_Mount(chan, CardWork, NULL);
+				gprintf("Memory card in Slot %c unlocked (mount: %d)\r\n", 'A' + chan, ret);
+				CARD_Unmount(chan);
+			}
+		}
+	}
+	// The memory cards on the USB drive (NIN_CFG_SAVES_USB): it must be there.
+	const bool SavesUSB = (ncfg->Config & (NIN_CFG_MEMCARDEMU | NIN_CFG_SAVES_USB)) == (NIN_CFG_MEMCARDEMU | NIN_CFG_SAVES_USB);
+	if (SavesUSB && !devices[DEV_USB])
+	{
+		ClearScreen();
+		ShowMessageScreenAndExit("The saves drive (USB) was not found!", 1);
+	}
+	// A Slot B library card name is a file name: no folders.
+	if (strchr(ncfg->SlotBCard, '/') || strchr(ncfg->SlotBCard, '\\') || strchr(ncfg->SlotBCard, ':'))
+		memset(ncfg->SlotBCard, 0, sizeof(ncfg->SlotBCard));
+	if (strchr(ncfg->SlotACard, '/') || strchr(ncfg->SlotACard, '\\') || strchr(ncfg->SlotACard, ':'))
+		memset(ncfg->SlotACard, 0, sizeof(ncfg->SlotACard));
+
 	if(ncfg->Config & NIN_CFG_MEMCARDEMU)
 	{
 		// Memory card emulation is enabled.
-		// Set up the memory card file.
+		// Set up the memory card file(s): /GameCube on the USB drive, or /saves on the game's
+		// device.
 		char BasePath[20];
-		snprintf(BasePath, sizeof(BasePath), "%s:/saves", GetRootDevice());
+		if (SavesUSB)
+			snprintf(BasePath, sizeof(BasePath), "usb:/GameCube");
+		else
+			snprintf(BasePath, sizeof(BasePath), "%s:/saves", GetRootDevice());
 		f_mkdir_char(BasePath);
+
+		// The Slot B library card (created blank if new), also behind a real card in Slot B.
+		if (ncfg->SlotBCard[0] != 0)
+		{
+			char CardsPath[32];
+			snprintf(CardsPath, sizeof(CardsPath), "%s/Cards", BasePath);
+			f_mkdir_char(CardsPath);
+			char SlotBCard[96];
+			snprintf(SlotBCard, sizeof(SlotBCard), "%s/%s.raw", CardsPath, ncfg->SlotBCard);
+			gprintf("Using %s as the Slot B Memory Card.\r\n", SlotBCard);
+			FIL fb;
+			if (f_open_char(&fb, SlotBCard, FA_READ|FA_OPEN_EXISTING) != FR_OK)
+			{
+				if (GenerateMemCard(SlotBCard, BI2region) == false)
+				{
+					ClearScreen();
+					ShowMessageScreenAndExit("Failed to create the Slot B Memory Card File!", 1);
+				}
+			}
+			else
+				f_close(&fb);
+		}
+	}
+	// Slot A's virtual card, also behind a real card in Slot A.
+	if(ncfg->Config & NIN_CFG_MEMCARDEMU)
+	{
+		char BasePath[20];
+		if (SavesUSB)
+			snprintf(BasePath, sizeof(BasePath), "usb:/GameCube");
+		else
+			snprintf(BasePath, sizeof(BasePath), "%s:/saves", GetRootDevice());
 
 		char MemCardName[8];
 		memset(MemCardName, 0, 8);
@@ -1149,28 +1236,49 @@ int main(int argc, char **argv)
 			memcpy(MemCardName, &(ncfg->GameID), 4);
 		}
 
-		char MemCard[32];
-		snprintf(MemCard, sizeof(MemCard), "%s/%s.raw", BasePath, MemCardName);
-		gprintf("Using %s as Memory Card.\r\n", MemCard);
-		FIL f;
-		if (f_open_char(&f, MemCard, FA_READ|FA_OPEN_EXISTING) != FR_OK)
+		// Both slots get a virtual card: the game's own (retail), or a modified game's own
+		// (Hacks), Slot B's named with a "_B" (the kernel's GCNCard_Load() names them the same).
+		// A library card chosen for Slot B (above) takes its place.
+		int slot;
+		for (slot = 0; slot < 2; slot++)
 		{
-			// Memory card file not found. Create it.
-			if(GenerateMemCard(MemCard, BI2region) == false)
+			if (slot == 1 && ncfg->SlotBCard[0] != 0)
+				continue;
+			char MemCard[96];
+			if (ncfg->SlotACard[0] != 0 && !(ncfg->Config & NIN_CFG_MC_MULTI))
 			{
-				ClearScreen();
-				ShowMessageScreenAndExit("Failed to create Memory Card File!", 1);
+				// A modified game's own card: /Hacks/<SlotACard>.raw (Slot B: <SlotACard>_B.raw)
+				char HacksPath[32];
+				snprintf(HacksPath, sizeof(HacksPath), "%s/Hacks", BasePath);
+				f_mkdir_char(HacksPath);
+				snprintf(MemCard, sizeof(MemCard), "%s/%s%s.raw", HacksPath, ncfg->SlotACard, slot ? "_B" : "");
+			}
+			else if (ncfg->Config & NIN_CFG_MC_MULTI)
+				snprintf(MemCard, sizeof(MemCard), "%s/%s%s.raw", BasePath, MemCardName, slot ? "b" : "");
+			else
+				snprintf(MemCard, sizeof(MemCard), "%s/%s%s.raw", BasePath, MemCardName, slot ? "_B" : "");
+			gprintf("Using %s as the Slot %c Memory Card.\r\n", MemCard, 'A' + slot);
+			FIL f;
+			if (f_open_char(&f, MemCard, FA_READ|FA_OPEN_EXISTING) != FR_OK)
+			{
+				// Memory card file not found. Create it.
+				if(GenerateMemCard(MemCard, BI2region) == false)
+				{
+					ClearScreen();
+					ShowMessageScreenAndExit("Failed to create Memory Card File!", 1);
+				}
+			}
+			else
+			{
+				// Memory card file found.
+				f_close(&f);
 			}
 		}
-		else
-		{
-			// Memory card file found.
-			f_close(&f);
-		}
 	}
-	else
+	if(!(ncfg->Config & NIN_CFG_MEMCARDEMU) || (ncfg->Config & NIN_CFG_CARD_HOTSWAP))
 	{
-		// Using real memory card slots. (Wii only)
+		// Using real memory card slots, or (hot swapping) a real Slot A at any time, whose EXI
+		// channel also holds the SRAM. (Wii only)
 		// Setup real SRAM language.
 		syssram *sram;
 		sram = __SYS_LockSram();
@@ -1183,6 +1291,10 @@ int main(int argc, char **argv)
 	u32 IsTRIGame = 0;
 	if (ncfg->GameID != 0x47545050) //Damn you Knights Of The Temple!
 		IsTRIGame = TRISetupGames(ncfg->GamePath, CurDICMD, ISOShift);
+	// Triforce games keep the memory card setup they asked for (no real slots).
+	if (IsTRIGame != 0)
+		ncfg->Config = (ncfg->Config & ~(NIN_CFG_MEMCARDEMU | NIN_CFG_HYBRID_EXI | NIN_CFG_HYBRID_EXI_A | NIN_CFG_CARD_HOTSWAP)) |
+			(ConfigBeforeCards & (NIN_CFG_MEMCARDEMU | NIN_CFG_HYBRID_EXI));
 	
 	if(IsTRIGame != 0)
 	{
@@ -1518,7 +1630,9 @@ int main(int argc, char **argv)
 				break;
 		}
 	}
-	if((ncfg->Config & NIN_CFG_MEMCARDEMU) == 0) //setup real sram video
+	// Real SRAM video settings: real memory card slots, or (hot swapping) a real Slot A at any
+	// time, whose EXI channel also holds the SRAM.
+	if((ncfg->Config & NIN_CFG_MEMCARDEMU) == 0 || (ncfg->Config & NIN_CFG_CARD_HOTSWAP))
 	{
 		syssram *sram;
 		sram = __SYS_LockSram();
@@ -1609,6 +1723,18 @@ int main(int argc, char **argv)
 	DCInvalidateRange((void*)0x93020000, 0x10000);
 	memset((void*)0x93020000, 0, 0x10000);
 	DCFlushRange((void*)0x93020000, 0x10000);
+
+	/* The memory card menu (common/include/CardMenu.h), with memory card hot swapping. */
+	DCInvalidateRange((void*)CARDMENU_CODE, CARDMENU_CODE_SIZE);
+	memset((void*)CARDMENU_CTRL, 0, CARDMENU_CTRL_SIZE);
+	if (ncfg->Config & NIN_CFG_CARD_HOTSWAP)
+	{
+		memcpy((void*)CARDMENU_CODE, CardMenu_bin, CardMenu_bin_size);
+		*(vu32*)(CARDMENU_CTRL + CARDMENU_OFF_MAGIC) = CARDMENU_MAGIC;
+	}
+	DCFlushRange((void*)CARDMENU_CODE, CARDMENU_CODE_SIZE);
+	ICInvalidateRange((void*)CARDMENU_CODE, CARDMENU_CODE_SIZE);
+	DCFlushRange((void*)CARDMENU_CTRL, CARDMENU_CTRL_SIZE);
 
 	DCInvalidateRange((void*)0x93003000, 0x200);
 	//*(vu32*)0x93003000 = currev; //set kernel rev (now in LoadKernel)

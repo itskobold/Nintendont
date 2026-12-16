@@ -179,43 +179,35 @@ DRESULT disk_write_usb (
 /* Miscellaneous Functions                                               */
 /*-----------------------------------------------------------------------*/
 
+static DWORD dev0_usb = 0;	// volume 0 (the game's device) is USB storage
+
 DRESULT disk_ioctl (
 	BYTE pdrv,		/* Physical drive nmuber (0..) */
 	BYTE cmd,		/* Control code */
 	void *buff		/* Buffer to send/receive control data */
 )
 {
+	// s_size is the USB drive's sector size; the SD card's is always 512 bytes.
 	if(cmd == GET_SECTOR_SIZE)
-		*(WORD*)buff = s_size;
+		*(WORD*)buff = (pdrv == 0 && !dev0_usb) ? PAGE_SIZE512 : s_size;
 
 	return RES_OK;
 }
 
 
-//we cant include time.h so hardcode what we need
-struct tm
-{
-	int tm_sec;
-	int tm_min;
-	int tm_hour;
-	int tm_mday;
-	int tm_mon;
-	int tm_year;
-};
-extern struct tm *gmtime(u32 *time);
-
-// Get the current system time as a FAT timestamp.
+// Get the current system time as a FAT timestamp. (newlib's gmtime() wants a 64-bit time_t:
+// SecondsToDate() instead.)
 DWORD get_fattime(void)
 {
-	u32 time = GetCurrentTime();
-	struct tm *tmp = gmtime(&time);
+	DateTime dt;
+	SecondsToDate(GetCurrentTime(), &dt);
 	DWORD ret =
-		((DWORD)(tmp->tm_year - 80) << 25)
-		| ((DWORD)(tmp->tm_mon + 1) << 21)
-		| ((DWORD)tmp->tm_mday  << 16)
-		| ((DWORD)tmp->tm_hour << 11)
-		| ((DWORD)tmp->tm_min << 5)
-		| ((DWORD)tmp->tm_sec >> 1);
+		((DWORD)(dt.year - 1980) << 25)
+		| ((DWORD)dt.month << 21)
+		| ((DWORD)dt.day  << 16)
+		| ((DWORD)dt.hour << 11)
+		| ((DWORD)dt.minute << 5)
+		| ((DWORD)dt.second >> 1);
 	return ret;
 }
 
@@ -224,18 +216,34 @@ DWORD get_fattime(void)
 /* Nintendont kernel: Device type selection.                             */
 /*-----------------------------------------------------------------------*/
 
-DiskReadFunc disk_read;
-DiskWriteFunc disk_write;
+/* Volume 0 is the game's device (SD or USB); volume 1, when mounted, is always USB storage
+   (the memory cards, NIN_CFG_SAVES_USB, while the game is on the SD card). */
+static DiskReadFunc dev0_read;
+static DiskWriteFunc dev0_write;
+
+static DRESULT disk_read_vol(BYTE pdrv, BYTE *buff, DWORD sector, UINT count)
+{
+	return pdrv == 1 ? disk_read_usb(pdrv, buff, sector, count) : dev0_read(pdrv, buff, sector, count);
+}
+
+static DRESULT disk_write_vol(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count)
+{
+	return pdrv == 1 ? disk_write_usb(pdrv, buff, sector, count) : dev0_write(pdrv, buff, sector, count);
+}
+
+DiskReadFunc disk_read = disk_read_vol;
+DiskWriteFunc disk_write = disk_write_vol;
 void SetDiskFunctions(DWORD usb)
 {
+	dev0_usb = (usb == 1);
 	if(usb == 1)
 	{
-		disk_read = disk_read_usb;
-		disk_write = disk_write_usb;
+		dev0_read = disk_read_usb;
+		dev0_write = disk_write_usb;
 	}
 	else
 	{
-		disk_read = disk_read_sd;
-		disk_write = disk_write_sd;
+		dev0_read = disk_read_sd;
+		dev0_write = disk_write_sd;
 	}
 }

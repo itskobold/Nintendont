@@ -1,4 +1,5 @@
 #include "../../../../../common/include/CommonConfig.h"
+#include "../../../../../common/include/CardMenu.h"
 #include "global.h"
 #include "HID.h"
 #include "hidmem.h"
@@ -190,13 +191,6 @@ u32 PADRead(u32 calledByGame)
 		if(drcbutton & WIIDRC_BUTTON_HOME) goto DoExit;
 		//write in mapped out buttons
 		Pad[WiiUGamepadSlot].button = button;
-		if((Pad[WiiUGamepadSlot].button&0x1030) == 0x1030) //reset by pressing start, Z, R
-		{
-			/* reset status 3 */
-			*RESET_STATUS = 0x3DEA;
-		}
-		else /* for held status */
-			*RESET_STATUS = 0;
 		//do scale, deadzone and clamp
 		s8 tmp_stick8; s16 tmp_stick16;
 		_DRC_BUILD_TMPSTICK(i2cdata[4]);
@@ -308,11 +302,6 @@ u32 PADRead(u32 calledByGame)
 					Pad[chan].triggerRight = 0;
 			}
 
-			/* exit by pressing B,Z,R,PAD_BUTTON_DOWN */
-			if((Pad[chan].button&0x234) == 0x234)
-			{
-				goto DoExit;
-			}
 			if((Pad[chan].button&0x1c00) == 0x1c00 || ((*PadUsed & (1 << chan)) == 0))
 			{
 				OffsetX[chan] = Pad[chan].stickX;
@@ -353,13 +342,6 @@ u32 PADRead(u32 calledByGame)
 				tempStick = -0x80;
 			Pad[chan].substickY = (s8)tempStick;
 
-			if((Pad[chan].button&0x1030) == 0x1030)	//reset by pressing start, Z, R
-			{
-				/* reset status 3 */
-				*RESET_STATUS = 0x3DEA;
-			}
-			else /* for held status */
-				*RESET_STATUS = 0;
 			/* clear unneeded button attributes */
 			Pad[chan].button &= 0x9F7F;
 			/* set current command */
@@ -629,13 +611,6 @@ u32 PADRead(u32 calledByGame)
 			button |= PAD_BUTTON_START;
 		Pad[chan].button = button;
 
-		if((Pad[chan].button&0x1030) == 0x1030)	//reset by pressing start, Z, R
-		{
-			/* reset status 3 */
-			*RESET_STATUS = 0x3DEA;
-		}
-		else /* for held status */
-			*RESET_STATUS = 0;
 
 		/* then analog sticks */
 		s8 stickX, stickY, substickX, substickY;
@@ -1524,19 +1499,6 @@ u32 PADRead(u32 calledByGame)
 			Pad[chan].stickX = Pad[chan].triggerRight;
 			Pad[chan].stickY = Pad[chan].triggerLeft;
 		#endif
-
-		//exit by pressing B,Z,R,PAD_BUTTON_DOWN
-		if((Pad[chan].button&0x234) == 0x234)
-		{
-			goto DoExit;
-		}
-		if((Pad[chan].button&0x1030) == 0x1030)	//reset by pressing start, Z, R
-		{
-			/* reset status 3 */
-			*RESET_STATUS = 0x3DEA;
-		}
-		else // for held status
-			*RESET_STATUS = 0;
 	}
 
 	/* Some games always need the controllers "used" */
@@ -1558,6 +1520,14 @@ u32 PADRead(u32 calledByGame)
 			Pad[chan].err = ((used & (1<<chan)) && *SIInited) ? 0 : -1;
 	}
 	*PadUsed = (*SIInited ? used : 0);
+
+	/* The memory card menu (common/include/CardMenu.h): the loader installs it while memory
+	   card hot swapping is on. It looks at the controllers and may open; B there leaves. */
+	if(calledByGame && *(vu32*)(CARDMENU_CTRL | 0x40000000) == CARDMENU_MAGIC)
+	{
+		if(((u32(*)(void))CARDMENU_CODE)())
+			goto DoExit;
+	}
 
 	memFlush = (u32)HIDMotor;
 	asm volatile("dcbf 0,%0" : : "b"(memFlush) : "memory");

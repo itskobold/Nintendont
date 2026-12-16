@@ -42,8 +42,28 @@ enum
 #define EXI_WRITE			1
 #define EXI_READWRITE	2 
 
+/* Memory card hot swapping (NIN_CFG_CARD_HOTSWAP): the word the game's patched EXI code reads
+   (PPC 0xD3026820, a cache line of its own: the kernel writes it, the game only reads it).
+   - REAL(slot): the slot is on its real card; the game's own EXI routines drive the channel.
+   - HIDDEN(slot): the slot's virtual card is hidden while the slot switches to its real card. */
+#define		EXI_HOTSWAP	(EXI_BASE+0x20)
+#define		EXI_HOTSWAP_REAL(slot)		(0x001 << (slot))
+#define		EXI_HOTSWAP_HIDDEN(slot)	(0x100 << (slot))
+
 void EXIInit();
+/* Hot swapping: each slot can be real or virtual, so the EXI patches keep both ways. */
 bool EXIHybridEnabled(void);
+/* Hot swapping: the slots that held a real card when the game started (EXI_HOTSWAP_REAL bits). */
+u32 EXIHotSwapInitial(void);
+/* Hot swapping: the game's interrupt dispatcher has its switching patches; switching may start. */
+void EXIHotSwapReady(void);
+/* Hot swapping: the dispatcher can't have them (debug SDK, unknown layout); slots stay as they started. */
+void EXIHotSwapLock(void);
+/* Hot swapping: watch the slots and switch them (the kernel's main loop). */
+void EXIHotSwapUpdate(void);
+bool EXIHotSwapActive(void);
+void EXIHotSwapPause(bool pause);
+void EXIHotSwapRefresh(int slot, bool real);
 
 /**
  * Set EXI timings based on the game ID.

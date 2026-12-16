@@ -55,5 +55,6 @@ void SRAM_Init(void);
  * @param slot Slot number. (0 or 1)
  */
 void SRAM_SetFlashID(const u8 *base, int slot);
+void SRAM_ResetFlashID(int slot);
 
 #endif /* __SRAM_H__ */
