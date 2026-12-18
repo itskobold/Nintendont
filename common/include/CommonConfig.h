@@ -10,6 +10,10 @@
 // Version 0x0C: SlotBCard, the memory card in Slot B, from the card library on the saves
 // device (/GameCube/Cards/<SlotBCard>.raw; created if missing). Empty = no Slot B card.
 #define NIN_CFG_SLOTB_CARD_LEN	48
+
+// The memory cards' folder on the USB saves drive (NIN_CFG_SAVES_USB): with WiiFlow's other saves
+// in WII SAVES, beside its WII DLC emuNAND (since 2026-12-17).
+#define NIN_SAVES_USB_CARDS	"/WII SAVES/GameCube"
 // Version 0x0D: SlotACard, Slot A's own card for a modified game that shares its game ID with
 // the original (/GameCube/Hacks/<SlotACard>.raw; created if missing). Empty = the usual card.
 
@@ -61,7 +65,8 @@ enum ninconfigbitpos
 	NIN_CFG_BIT_SKIP_IPL	= (18),
 	NIN_CFG_BIT_BBA_EMU		= (19),
 	NIN_CFG_BIT_HYBRID_EXI	= (20),
-	// Memory card images on the USB drive, in /GameCube/, while the game is on the SD card.
+	// Memory card images on the USB drive, in /WII SAVES/GameCube/ (NIN_SAVES_USB_CARDS), while
+	// the game is on the SD card.
 	// The loader refuses to start without the USB drive.
 	NIN_CFG_BIT_SAVES_USB	= (21),
 	// Slot A held a real memory card when the game started (set by the loader only, with

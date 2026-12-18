@@ -1167,11 +1167,11 @@ int main(int argc, char **argv)
 	if(ncfg->Config & NIN_CFG_MEMCARDEMU)
 	{
 		// Memory card emulation is enabled.
-		// Set up the memory card file(s): /GameCube on the USB drive, or /saves on the game's
+		// Set up the memory card file(s): /WII SAVES/GameCube on the USB drive, or /saves on the game's
 		// device.
-		char BasePath[20];
+		char BasePath[40];
 		if (SavesUSB)
-			snprintf(BasePath, sizeof(BasePath), "usb:/GameCube");
+			snprintf(BasePath, sizeof(BasePath), "usb:" NIN_SAVES_USB_CARDS);
 		else
 			snprintf(BasePath, sizeof(BasePath), "%s:/saves", GetRootDevice());
 		f_mkdir_char(BasePath);
@@ -1179,7 +1179,7 @@ int main(int argc, char **argv)
 		// The Slot B library card (created blank if new), also behind a real card in Slot B.
 		if (ncfg->SlotBCard[0] != 0)
 		{
-			char CardsPath[32];
+			char CardsPath[48];
 			snprintf(CardsPath, sizeof(CardsPath), "%s/Cards", BasePath);
 			f_mkdir_char(CardsPath);
 			char SlotBCard[96];
@@ -1201,9 +1201,9 @@ int main(int argc, char **argv)
 	// Slot A's virtual card, also behind a real card in Slot A.
 	if(ncfg->Config & NIN_CFG_MEMCARDEMU)
 	{
-		char BasePath[20];
+		char BasePath[40];
 		if (SavesUSB)
-			snprintf(BasePath, sizeof(BasePath), "usb:/GameCube");
+			snprintf(BasePath, sizeof(BasePath), "usb:" NIN_SAVES_USB_CARDS);
 		else
 			snprintf(BasePath, sizeof(BasePath), "%s:/saves", GetRootDevice());
 
@@ -1248,7 +1248,7 @@ int main(int argc, char **argv)
 			if (ncfg->SlotACard[0] != 0 && !(ncfg->Config & NIN_CFG_MC_MULTI))
 			{
 				// A modified game's own card: /Hacks/<SlotACard>.raw (Slot B: <SlotACard>_B.raw)
-				char HacksPath[32];
+				char HacksPath[48];
 				snprintf(HacksPath, sizeof(HacksPath), "%s/Hacks", BasePath);
 				f_mkdir_char(HacksPath);
 				snprintf(MemCard, sizeof(MemCard), "%s/%s%s.raw", HacksPath, ncfg->SlotACard, slot ? "_B" : "");

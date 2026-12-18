@@ -4,7 +4,7 @@
 // and writes what happens to the menu's log. The real memory cards are driven straight
 // through the EXI hardware: the game is frozen while the menu is open.
 //
-// The dumps go to <saves>/Card Dumps/ ("1:/GameCube/Card Dumps/" with the saves on the USB
+// The dumps go to <saves>/Card Dumps/ ("1:/WII SAVES/GameCube/Card Dumps/" with the saves on the USB
 // drive): "Dump 0012 (2026-12-16 21.04) Slot A.raw" (and Slot B), raw card images. The newest
 // 10 dumps are kept and listed in log.txt there.
 //
@@ -383,7 +383,7 @@ static FILINFO Info;
 
 static void SetDumpDir(void)
 {
-	const char *cardDir = ConfigGetConfig(NIN_CFG_SAVES_USB) ? "/GameCube/" : "/saves/";
+	const char *cardDir = ConfigGetConfig(NIN_CFG_SAVES_USB) ? NIN_SAVES_USB_CARDS "/" : "/saves/";
 	_sprintf(DumpDir, "%s%sCard Dumps", SavesDrive, cardDir);
 }
 
@@ -946,7 +946,7 @@ static bool SameNoCase(const char *a, const char *b)
 
 static const char *CardFolder(void)
 {
-	return ConfigGetConfig(NIN_CFG_SAVES_USB) ? "/GameCube/" : "/saves/";
+	return ConfigGetConfig(NIN_CFG_SAVES_USB) ? NIN_SAVES_USB_CARDS "/" : "/saves/";
 }
 
 // ---- Reading and writing the chosen card

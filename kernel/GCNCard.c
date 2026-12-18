@@ -94,9 +94,9 @@ int GCNCard_Load(int slot)
 	// Set up the Memory Card context.
 	GCNCard_ctx *const ctx = &memCard[slot];
 	GCNCard_InitCtx(ctx);
-	// The memory cards' folder: /GameCube/ on the saves device (NIN_CFG_SAVES_USB: the USB
+	// The memory cards' folder: /WII SAVES/GameCube/ on the saves device (NIN_CFG_SAVES_USB: the USB
 	// drive, which may be volume 1), else /saves/ on the game's device.
-	const char *cardDir = ConfigGetConfig(NIN_CFG_SAVES_USB) ? "/GameCube/" : "/saves/";
+	const char *cardDir = ConfigGetConfig(NIN_CFG_SAVES_USB) ? NIN_SAVES_USB_CARDS "/" : "/saves/";
 	char *fname_ptr = &ctx->filename[_sprintf(ctx->filename, "%s%s", SavesDrive, cardDir)];
 #ifdef GCNCARD_ENABLE_SLOT_B
 	if (slot == 1 && ncfg->SlotBCard[0] != 0)
@@ -394,7 +394,7 @@ void GCNCard_Save(void)
 
 /** The memory card menu (CardTool.c) erases saves on a loaded card in place. **/
 
-/* The slot's card file ("1:/GameCube/GC6E.raw"), or NULL with no card loaded. */
+/* The slot's card file ("1:/WII SAVES/GameCube/GC6E.raw"), or NULL with no card loaded. */
 const char *GCNCard_GetFilename(int slot)
 {
 	return GCNCard_IsEnabled(slot) ? memCard[slot].filename : NULL;
