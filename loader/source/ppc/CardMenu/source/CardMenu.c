@@ -215,6 +215,74 @@ static void DrawChar(u32 row, u32 col, char ch, u32 color)
 		}
 }
 
+/* A colour `left` steps of `steps` along the way from black to `color` (0: black). */
+static u32 FadeColor(u32 color, int left, int steps)
+{
+	u32 out = 0, i;
+	for (i = 0; i < 4; i++)
+	{
+		const u32 shift = 24 - i * 8;
+		const int black = (i & 1) ? 0x80 : 0x10;	// Y Cb Y Cr
+		const int c = (color >> shift) & 0xFF;
+		out |= (u32)(black + (c - black) * left / steps) << shift;
+	}
+	return out;
+}
+
+/* Fade the menu out to black, about a third of a second. The rest of the picture is black
+   already, so only the characters shown are drawn again, darker each frame. */
+#define FADE_STEPS	20
+static void FadeOut(void)
+{
+	if (!Drawing)
+		return;
+	int step;
+	u32 row, col;
+	for (step = FADE_STEPS - 1; step >= 0; step--)
+	{
+		const u32 start = Ticks();
+		for (row = 0; row < ROWS; row++)
+		{
+			const u32 color = FadeColor(ShownColor[row], step, FADE_STEPS);
+			for (col = 0; col < Cols; col++)
+				if (Shown[row][col] != ' ')
+					DrawChar(row, col, Shown[row][col], color);
+		}
+		while (Ticks() - start < MS(16))
+			;
+	}
+}
+
+/* Blank the picture, like libogc's VIDEO_SetBlack(TRUE): no active lines, their half-lines
+   given to the blanking before them (all but two) and after them (two), so the timing, and the
+   TV's sync, stays the same. Leaving the game overwrites MEM1, the framebuffer with it, and the
+   VI would show that (green garbage) until the loader sets the video up again. Done at the
+   start of a field, where none of the lines changed are being shown. */
+static void VideoBlack(void)
+{
+	vu16 *const vct = &_viReg[0x2C / 2];	// the line being shown now
+	u32 line = *vct;
+	const u32 start = Ticks();
+	while (Ticks() - start < MS(50))
+	{
+		const u32 now = *vct;
+		if (now < line)
+			break;	// a new field began
+		line = now;
+	}
+	const u32 vtr = _viReg[0];
+	const u32 acv = (vtr >> 4) & 0x3FF;
+	if (acv == 0)
+		return;	// blank already
+	const u32 prbOdd = _viReg[0x0E / 2] & 0x3FF, psbOdd = _viReg[0x0C / 2] & 0x3FF;
+	const u32 prbEven = _viReg[0x12 / 2] & 0x3FF, psbEven = _viReg[0x10 / 2] & 0x3FF;
+	_viReg[0] = vtr & 0x000F;
+	_viReg[0x0C / 2] = psbOdd + 2;
+	_viReg[0x0E / 2] = prbOdd + acv * 2 - 2;
+	_viReg[0x10 / 2] = psbEven + 2;
+	_viReg[0x12 / 2] = prbEven + acv * 2 - 2;
+}
+
 /* Show text on a row (indented to centre the longest text), redrawing only the characters
    that changed. */
 static void DrawRow(u32 row, const volatile char *text, u32 color)
@@ -497,6 +565,8 @@ static u32 RunMenu(int booting)
 			{
 				if (keys & BTN_B)
 				{
+					FadeOut();
+					VideoBlack();
 					exit = 1;
 					break;
 				}
